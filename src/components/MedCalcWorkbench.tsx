@@ -9,11 +9,19 @@ import {
   type MedCalcResult,
 } from '../lib/medCalc';
 import type { ModelVariant } from './ImagingWorkbench';
+import {
+  runLlamaCalcInterpretation,
+  type InferenceEngine,
+  type LlamaCppConfig,
+} from '../lib/llamaCpp';
 
 type FormulaKey = 'egfr' | 'cha2ds2' | 'curb65' | 'wells' | 'anion_gap';
 
 interface MedCalcWorkbenchProps {
   modelVariant: ModelVariant;
+  inferenceEngine: InferenceEngine;
+  llamaConfig: LlamaCppConfig;
+  onOpenEngineSettings: () => void;
   onResultChange: (result: MedCalcResult) => void;
 }
 
@@ -25,7 +33,13 @@ const FORMULAS: Array<{ id: FormulaKey; label: string; subtitle: string }> = [
   { id: 'anion_gap', label: '校正阴离子间隙', subtitle: '白蛋白校正代谢性酸中毒评估' },
 ];
 
-export function MedCalcWorkbench({ modelVariant, onResultChange }: MedCalcWorkbenchProps) {
+export function MedCalcWorkbench({
+  modelVariant,
+  inferenceEngine,
+  llamaConfig,
+  onOpenEngineSettings,
+  onResultChange,
+}: MedCalcWorkbenchProps) {
   const [activeFormula, setActiveFormula] = useState<FormulaKey>('egfr');
 
   // eGFR inputs
@@ -173,18 +187,30 @@ export function MedCalcWorkbench({ modelVariant, onResultChange }: MedCalcWorkbe
     setAiLoading(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/medgemma/interpret-calc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      if (inferenceEngine === 'llama-browser') {
+        const llamaRes = await runLlamaCalcInterpretation({
+          baseUrl: llamaConfig.baseUrl,
+          modelName: llamaConfig.modelName,
           calcResult: result,
           clinicalContext,
-          modelVariant,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '临床解读生成失败');
-      setAiText(data.interpretation);
+        });
+        setAiText(llamaRes.interpretation);
+      } else {
+        const res = await fetch('/api/medgemma/interpret-calc', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            calcResult: result,
+            clinicalContext,
+            modelVariant,
+            inferenceEngine,
+            llamaModelName: llamaConfig.modelName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '临床解读生成失败');
+        setAiText(data.interpretation);
+      }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : '请求失败，请重试');
     } finally {
@@ -603,7 +629,18 @@ export function MedCalcWorkbench({ modelVariant, onResultChange }: MedCalcWorkbe
                   <div>
                     <h3 className="text-sm font-semibold text-slate-900">结合病例上下文进行 AI 临床解读</h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      将上方确定性公式结果传入模型，生成个体化核查清单
+                      当前引擎：
+                      {inferenceEngine === 'cloud-api'
+                        ? '云端 API'
+                        : `llama.cpp (${llamaConfig.modelName || 'local-model'})`}
+                      {' · '}
+                      <button
+                        type="button"
+                        onClick={onOpenEngineSettings}
+                        className="text-teal-800 underline underline-offset-2 hover:text-teal-900"
+                      >
+                        切换引擎
+                      </button>
                     </p>
                   </div>
                   <button

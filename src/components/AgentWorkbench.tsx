@@ -11,6 +11,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { EHR_PATIENTS, type ClinicalGuideline, type EhrPatient } from '../lib/clinicalData';
+import {
+  runLlamaAgentWorkflow,
+  type InferenceEngine,
+  type LlamaCppConfig,
+} from '../lib/llamaCpp';
 import type { ModelVariant } from './ImagingWorkbench';
 
 export interface AgentToolTraceStep {
@@ -35,6 +40,10 @@ export interface AgentSessionResult {
 interface AgentWorkbenchProps {
   modelVariant: ModelVariant;
   onChangeVariant: (v: ModelVariant) => void;
+  inferenceEngine: InferenceEngine;
+  onChangeEngine: (engine: InferenceEngine) => void;
+  llamaConfig: LlamaCppConfig;
+  onOpenEngineSettings: () => void;
   onResultChange: (result: AgentSessionResult | null) => void;
 }
 
@@ -83,6 +92,10 @@ const TOOL_LABELS: Record<string, string> = {
 export function AgentWorkbench({
   modelVariant,
   onChangeVariant,
+  inferenceEngine,
+  onChangeEngine,
+  llamaConfig,
+  onOpenEngineSettings,
   onResultChange,
 }: AgentWorkbenchProps) {
   const [selectedPatient, setSelectedPatient] = useState<EhrPatient>(EHR_PATIENTS[0]);
@@ -118,28 +131,51 @@ export function AgentWorkbench({
     setHighlightedCitation(null);
 
     try {
-      const res = await fetch('/api/medgemma/agent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      let nextResult: AgentSessionResult;
+
+      if (inferenceEngine === 'llama-browser') {
+        const llamaRes = await runLlamaAgentWorkflow({
+          baseUrl: llamaConfig.baseUrl,
+          modelName: llamaConfig.modelName,
           patientId: selectedPatient.id,
           prompt: queryText,
-          modelVariant,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || '智能体推理执行失败，请稍后重试。');
+        });
+        nextResult = {
+          patientName: selectedPatient.name,
+          prompt: queryText,
+          answer: llamaRes.answer,
+          toolTrace: llamaRes.toolTrace,
+          citedGuidelines: llamaRes.citedGuidelines,
+          modelProfile: llamaRes.modelProfile,
+          latencyMs: llamaRes.latencyMs,
+        };
+      } else {
+        const res = await fetch('/api/medgemma/agent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patientId: selectedPatient.id,
+            prompt: queryText,
+            modelVariant,
+            inferenceEngine,
+            llamaModelName: llamaConfig.modelName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || '智能体推理执行失败，请稍后重试。');
+        }
+        nextResult = {
+          patientName: selectedPatient.name,
+          prompt: queryText,
+          answer: data.answer,
+          toolTrace: data.toolTrace || [],
+          citedGuidelines: data.citedGuidelines || [],
+          modelProfile: data.modelProfile,
+          latencyMs: data.latencyMs,
+        };
       }
-      const nextResult: AgentSessionResult = {
-        patientName: selectedPatient.name,
-        prompt: queryText,
-        answer: data.answer,
-        toolTrace: data.toolTrace || [],
-        citedGuidelines: data.citedGuidelines || [],
-        modelProfile: data.modelProfile,
-        latencyMs: data.latencyMs,
-      };
+
       setResult(nextResult);
       onResultChange(nextResult);
     } catch (err) {
@@ -261,7 +297,37 @@ export function AgentWorkbench({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-medium text-slate-500">推理配置</span>
+          <div
+            role="group"
+            aria-label="智能体推理算力来源切换"
+            className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeEngine('cloud-api')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                inferenceEngine === 'cloud-api'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              云端 API
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeEngine(inferenceEngine === 'llama-server-env' ? 'llama-server-env' : 'llama-browser')
+              }
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                inferenceEngine !== 'cloud-api'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              llama.cpp 本地
+            </button>
+          </div>
+
           <div
             role="group"
             aria-label="智能体模型配置"
@@ -290,6 +356,16 @@ export function AgentWorkbench({
               4B (E4B) · 端侧快速
             </button>
           </div>
+
+          {inferenceEngine !== 'cloud-api' && (
+            <button
+              type="button"
+              onClick={onOpenEngineSettings}
+              className="text-xs font-medium text-teal-800 underline underline-offset-4 hover:text-teal-900 whitespace-nowrap shrink-0"
+            >
+              配置本机端口
+            </button>
+          )}
         </div>
       </div>
 

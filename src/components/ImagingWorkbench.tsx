@@ -13,6 +13,11 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { IMAGING_CASES, type ImagingCase } from '../lib/clinicalData';
+import {
+  runLlamaImageAnalysis,
+  type InferenceEngine,
+  type LlamaCppConfig,
+} from '../lib/llamaCpp';
 
 export type ModelVariant = '26B-MoE' | '4B-E4B';
 
@@ -47,12 +52,69 @@ export interface ImagingSessionSnapshot {
 interface ImagingWorkbenchProps {
   modelVariant: ModelVariant;
   onChangeVariant: (v: ModelVariant) => void;
+  inferenceEngine: InferenceEngine;
+  onChangeEngine: (engine: InferenceEngine) => void;
+  llamaConfig: LlamaCppConfig;
+  onOpenEngineSettings: () => void;
   onSnapshotChange: (snapshot: ImagingSessionSnapshot) => void;
+}
+
+function normalizeImagingReport(raw: unknown): ImagingAnalysisReport {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const soap =
+    obj.soapSummary && typeof obj.soapSummary === 'object'
+      ? (obj.soapSummary as Record<string, unknown>)
+      : {};
+  return {
+    findings: Array.isArray(obj.findings)
+      ? obj.findings.map((f) => {
+          const item = (f ?? {}) as Record<string, unknown>;
+          const sig =
+            item.significance === 'urgent' || item.significance === 'attention'
+              ? item.significance
+              : 'normal';
+          return {
+            region: String(item.region || '影像区域'),
+            observation: String(item.observation || ''),
+            significance: sig,
+          };
+        })
+      : [],
+    impression: String(obj.impression || '已完成本地影像解析，请结合临床复核。'),
+    differentials: Array.isArray(obj.differentials)
+      ? obj.differentials.map((d) => {
+          const item = (d ?? {}) as Record<string, unknown>;
+          const prob =
+            item.probability === '高' || item.probability === '低' ? item.probability : '中';
+          return {
+            condition: String(item.condition || '待明确诊断'),
+            probability: prob,
+            rationale: String(item.rationale || ''),
+          };
+        })
+      : [],
+    recommendedWorkup: Array.isArray(obj.recommendedWorkup)
+      ? obj.recommendedWorkup.map(String)
+      : [],
+    soapSummary: {
+      subjective: String(soap.subjective || '结合患者主诉及现病史。'),
+      objective: String(soap.objective || '详见影像学分区域所见。'),
+      assessment: String(soap.assessment || String(obj.impression || '')),
+      plan: String(soap.plan || '建议结合检验及进一步专科检查综合评估。'),
+    },
+    clinicalCaveat: String(
+      obj.clinicalCaveat || '以上结果由模型辅助生成，所有临床诊断须经执业医师核准。',
+    ),
+  };
 }
 
 export function ImagingWorkbench({
   modelVariant,
   onChangeVariant,
+  inferenceEngine,
+  onChangeEngine,
+  llamaConfig,
+  onOpenEngineSettings,
   onSnapshotChange,
 }: ImagingWorkbenchProps) {
   const [selectedCase, setSelectedCase] = useState<ImagingCase>(IMAGING_CASES[0]);
@@ -140,38 +202,68 @@ export function ImagingWorkbench({
     setError(null);
 
     try {
-      const payload = customImage
-        ? {
-            customImageBase64: customImage.dataUrl,
-            customImageMimeType: customImage.mimeType,
-            clinicalHistory,
-            question,
-            modelVariant,
-          }
-        : {
-            caseId: selectedCase.id,
-            clinicalHistory,
-            question,
-            modelVariant,
-          };
+      let analysisData: ImagingAnalysisReport;
+      let modelProfile: string;
+      let latencyMs: number;
 
-      const res = await fetch('/api/medgemma/analyze-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      if (inferenceEngine === 'llama-browser') {
+        const llamaRes = await runLlamaImageAnalysis({
+          baseUrl: llamaConfig.baseUrl,
+          modelName: llamaConfig.modelName,
+          imageUrl: customImage ? undefined : selectedCase.imageUrl,
+          customImageBase64: customImage?.dataUrl,
+          customImageMimeType: customImage?.mimeType,
+          modalityContext: customImage
+            ? `用户上传医学影像 · ${customImage.fileName}`
+            : `${selectedCase.modality} · ${selectedCase.title}`,
+          clinicalHistory,
+          question,
+          modelVariant,
+        });
+        analysisData = normalizeImagingReport(llamaRes.analysis);
+        modelProfile = llamaRes.modelProfile;
+        latencyMs = llamaRes.latencyMs;
+      } else {
+        const payload = customImage
+          ? {
+              customImageBase64: customImage.dataUrl,
+              customImageMimeType: customImage.mimeType,
+              clinicalHistory,
+              question,
+              modelVariant,
+              inferenceEngine,
+              llamaModelName: llamaConfig.modelName,
+            }
+          : {
+              caseId: selectedCase.id,
+              clinicalHistory,
+              question,
+              modelVariant,
+              inferenceEngine,
+              llamaModelName: llamaConfig.modelName,
+            };
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || '影像分析请求失败，请稍后重试。');
+        const res = await fetch('/api/medgemma/analyze-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || '影像分析请求失败，请稍后重试。');
+        }
+        analysisData = normalizeImagingReport(data.analysis);
+        modelProfile = data.modelProfile;
+        latencyMs = data.latencyMs;
       }
 
-      setReport(data.analysis);
-      setMetaInfo({ modelProfile: data.modelProfile, latencyMs: data.latencyMs });
+      setReport(analysisData);
+      setMetaInfo({ modelProfile, latencyMs });
       onSnapshotChange({
         caseTitle: customImage ? customImage.fileName : selectedCase.title,
-        modelProfile: data.modelProfile,
-        analysis: data.analysis,
+        modelProfile,
+        analysis: analysisData,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法连接分析服务，请检查网络或配置。');
@@ -218,9 +310,39 @@ export function ImagingWorkbench({
           </p>
         </div>
 
-        {/* Model Variant Segmented Control */}
+        {/* Inference Engine & Model Variant Controls */}
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-medium text-slate-500">推理配置</span>
+          <div
+            role="group"
+            aria-label="推理算力来源切换"
+            className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeEngine('cloud-api')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                inferenceEngine === 'cloud-api'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              云端 API
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeEngine(inferenceEngine === 'llama-server-env' ? 'llama-server-env' : 'llama-browser')
+              }
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                inferenceEngine !== 'cloud-api'
+                  ? 'bg-white text-teal-800 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              llama.cpp 本地
+            </button>
+          </div>
+
           <div
             role="group"
             aria-label="模型推理规格选择"
@@ -249,6 +371,16 @@ export function ImagingWorkbench({
               4B (E4B) · 端侧快速
             </button>
           </div>
+
+          {inferenceEngine !== 'cloud-api' && (
+            <button
+              type="button"
+              onClick={onOpenEngineSettings}
+              className="text-xs font-medium text-teal-800 underline underline-offset-4 hover:text-teal-900 whitespace-nowrap shrink-0"
+            >
+              配置本机端口
+            </button>
+          )}
         </div>
       </div>
 

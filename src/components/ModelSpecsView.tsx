@@ -4,6 +4,9 @@ import {
   recommendMedGemmaDeployment,
   type DeploymentScenario,
 } from '../lib/medCalc';
+import type { InferenceEngine, LlamaCppConfig } from '../lib/llamaCpp';
+import type { ModelVariant } from './ImagingWorkbench';
+import { LlamaCppSettingsCard } from './LlamaCppSettingsCard';
 
 const SPEC_ROWS = [
   {
@@ -38,7 +41,23 @@ const SPEC_ROWS = [
   },
 ];
 
-export function ModelSpecsView() {
+interface ModelSpecsViewProps {
+  inferenceEngine: InferenceEngine;
+  onChangeEngine: (engine: InferenceEngine) => void;
+  llamaConfig: LlamaCppConfig;
+  onChangeLlamaConfig: (cfg: LlamaCppConfig) => void;
+  serverLlamaConfigured: boolean;
+  modelVariant: ModelVariant;
+}
+
+export function ModelSpecsView({
+  inferenceEngine,
+  onChangeEngine,
+  llamaConfig,
+  onChangeLlamaConfig,
+  serverLlamaConfigured,
+  modelVariant,
+}: ModelSpecsViewProps) {
   const [scenario, setScenario] = useState<DeploymentScenario>({
     hardware: 'local_workstation',
     privacyMode: 'hospital_intranet',
@@ -51,12 +70,22 @@ export function ModelSpecsView() {
     <section aria-label="MedGemma 2 模型架构与部署选型" className="space-y-8">
       <div className="pb-5 border-b border-slate-200">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-          MedGemma 2 模型规格与临床部署选型
+          MedGemma 2 模型规格与本地推理配置
         </h1>
         <p className="mt-1.5 text-sm text-slate-600 max-w-3xl">
-          MedGemma 2 是基于 Gemma 4 构建的开放权重医疗 AI 模型家族，面向健康 AI 开发者提供从院内高吞吐服务器到完全离线端侧设备的双规格方案。
+          支持在云端演示 API 与本机 llama.cpp（llama-server）之间自由切换，并提供 26B MoE / 4B (E4B) 双规格部署选型。
         </p>
       </div>
+
+      {/* Live Inference Engine & llama.cpp Local Model Configuration */}
+      <LlamaCppSettingsCard
+        inferenceEngine={inferenceEngine}
+        onChangeEngine={onChangeEngine}
+        llamaConfig={llamaConfig}
+        onChangeLlamaConfig={onChangeLlamaConfig}
+        serverLlamaConfigured={serverLlamaConfigured}
+        modelVariant={modelVariant}
+      />
 
       {/* Specification Comparison Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

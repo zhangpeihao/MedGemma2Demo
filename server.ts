@@ -17,6 +17,14 @@ import {
   executeGuidelineSearch,
   executeMedCalcTool,
 } from './src/lib/clinicalTools';
+import {
+  probeLlamaServer,
+  runLlamaAgentWorkflow,
+  runLlamaCalcInterpretation,
+  runLlamaImageAnalysis,
+  validateLlamaEndpointUrl,
+} from './src/lib/llamaCpp';
+import type { MedCalcResult } from './src/lib/medCalc';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +32,22 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+function getServerLlamaConfig(): { configured: boolean; baseUrl: string; modelName: string } {
+  const rawUrl = (process.env.LLAMA_CPP_BASE_URL || '').trim();
+  if (!rawUrl) {
+    return { configured: false, baseUrl: '', modelName: '' };
+  }
+  const validated = validateLlamaEndpointUrl(rawUrl);
+  if (!validated.ok) {
+    return { configured: false, baseUrl: '', modelName: '' };
+  }
+  return {
+    configured: true,
+    baseUrl: validated.normalizedUrl,
+    modelName: (process.env.LLAMA_CPP_MODEL || 'medgemma-2').trim(),
+  };
+}
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -219,7 +243,31 @@ async function createApp() {
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', hasApiKey: Boolean(process.env.GEMINI_API_KEY) });
+    const serverLlama = getServerLlamaConfig();
+    res.json({
+      status: 'ok',
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+      hasServerLlamaCpp: serverLlama.configured,
+      serverLlamaModel: serverLlama.modelName || undefined,
+    });
+  });
+
+  app.get('/api/llama-cpp/server-status', async (_req, res) => {
+    const serverLlama = getServerLlamaConfig();
+    if (!serverLlama.configured) {
+      return res.json({
+        configured: false,
+        reachable: false,
+        statusText: '服务端未配置 LLAMA_CPP_BASE_URL',
+        models: [],
+      });
+    }
+    const probe = await probeLlamaServer(serverLlama.baseUrl);
+    res.json({
+      configured: true,
+      defaultModel: serverLlama.modelName,
+      ...probe,
+    });
   });
 
   // 1. Multimodal Medical Image Analysis
@@ -233,6 +281,8 @@ async function createApp() {
         clinicalHistory,
         question,
         modelVariant = '26B-MoE',
+        inferenceEngine = 'cloud-api',
+        llamaModelName,
       } = req.body as {
         caseId?: string;
         customImageBase64?: string;
@@ -240,6 +290,8 @@ async function createApp() {
         clinicalHistory?: string;
         question?: string;
         modelVariant?: string;
+        inferenceEngine?: string;
+        llamaModelName?: string;
       };
 
       if (!question || !question.trim()) {
@@ -262,14 +314,35 @@ async function createApp() {
         if (!matchedCase) {
           return res.status(400).json({ error: '未找到对应的预设临床影像案例，请重新选择或上传影像。' });
         }
+        const assetsDir = path.resolve(__dirname, 'src', 'assets', 'images');
         const safeFile = path.basename(matchedCase.serverAssetName);
-        const assetPath = path.resolve(__dirname, 'src', 'assets', 'images', safeFile);
-        if (!fs.existsSync(assetPath)) {
+        const assetPath = path.resolve(assetsDir, safeFile);
+        if (!assetPath.startsWith(assetsDir + path.sep) || !fs.existsSync(assetPath)) {
           return res.status(404).json({ error: '服务端未找到该案例影像资源文件。' });
         }
         base64Data = fs.readFileSync(assetPath).toString('base64');
         mimeType = 'image/jpeg';
         modalityContext = `${matchedCase.modality} · ${matchedCase.title}`;
+      }
+
+      if (inferenceEngine === 'llama-server-env') {
+        const serverLlama = getServerLlamaConfig();
+        if (!serverLlama.configured) {
+          return res.status(400).json({
+            error: '服务端尚未配置 LLAMA_CPP_BASE_URL 环境变量；请改用「浏览器直连本机 llama-server」或在本机 .env 中配置 LLAMA_CPP_BASE_URL。',
+          });
+        }
+        const llamaResult = await runLlamaImageAnalysis({
+          baseUrl: serverLlama.baseUrl,
+          modelName: (llamaModelName || serverLlama.modelName).trim(),
+          customImageBase64: base64Data,
+          customImageMimeType: mimeType,
+          modalityContext,
+          clinicalHistory: clinicalHistory || '',
+          question,
+          modelVariant,
+        });
+        return res.json(llamaResult);
       }
 
       const ai = createGeminiClient();
@@ -380,18 +453,43 @@ ${variantDirective}
   app.post('/api/medgemma/agent', async (req, res) => {
     const startTime = Date.now();
     try {
-      const { patientId, prompt, modelVariant = '26B-MoE' } = req.body as {
+      const {
+        patientId,
+        prompt,
+        modelVariant = '26B-MoE',
+        inferenceEngine = 'cloud-api',
+        llamaModelName,
+      } = req.body as {
         patientId?: string;
         prompt?: string;
         modelVariant?: string;
+        inferenceEngine?: string;
+        llamaModelName?: string;
       };
 
       if (!prompt || !prompt.trim()) {
         return res.status(400).json({ error: '请输入需要智能体执行的临床推理问题。' });
       }
 
-      const ai = createGeminiClient();
       const targetPatientId = patientId || 'pt-ckd-af-01';
+
+      if (inferenceEngine === 'llama-server-env') {
+        const serverLlama = getServerLlamaConfig();
+        if (!serverLlama.configured) {
+          return res.status(400).json({
+            error: '服务端尚未配置 LLAMA_CPP_BASE_URL 环境变量；请改用「浏览器直连本机 llama-server」或在本机 .env 中配置 LLAMA_CPP_BASE_URL。',
+          });
+        }
+        const llamaAgentResult = await runLlamaAgentWorkflow({
+          baseUrl: serverLlama.baseUrl,
+          modelName: (llamaModelName || serverLlama.modelName).trim(),
+          patientId: targetPatientId,
+          prompt,
+        });
+        return res.json(llamaAgentResult);
+      }
+
+      const ai = createGeminiClient();
 
       const systemInstruction = `你是一个演示 MedGemma 2 智能体临床工作流的医疗辅助推理系统。
 工作原则：
@@ -551,21 +649,38 @@ ${variantDirective}
   app.post('/api/medgemma/interpret-calc', async (req, res) => {
     const startTime = Date.now();
     try {
-      const { calcResult, clinicalContext, modelVariant = '26B-MoE' } = req.body as {
-        calcResult?: {
-          formulaName: string;
-          value: number;
-          unit: string;
-          stageOrCategory: string;
-          interpretation: string;
-          recommendation: string;
-        };
+      const {
+        calcResult,
+        clinicalContext,
+        modelVariant = '26B-MoE',
+        inferenceEngine = 'cloud-api',
+        llamaModelName,
+      } = req.body as {
+        calcResult?: MedCalcResult;
         clinicalContext?: string;
         modelVariant?: string;
+        inferenceEngine?: string;
+        llamaModelName?: string;
       };
 
       if (!calcResult || !calcResult.formulaName) {
         return res.status(400).json({ error: '缺少有效的临床计算结果数据。' });
+      }
+
+      if (inferenceEngine === 'llama-server-env') {
+        const serverLlama = getServerLlamaConfig();
+        if (!serverLlama.configured) {
+          return res.status(400).json({
+            error: '服务端尚未配置 LLAMA_CPP_BASE_URL 环境变量；请改用「浏览器直连本机 llama-server」或在本机 .env 中配置 LLAMA_CPP_BASE_URL。',
+          });
+        }
+        const llamaCalcResult = await runLlamaCalcInterpretation({
+          baseUrl: serverLlama.baseUrl,
+          modelName: (llamaModelName || serverLlama.modelName).trim(),
+          calcResult,
+          clinicalContext,
+        });
+        return res.json(llamaCalcResult);
       }
 
       const ai = createGeminiClient();

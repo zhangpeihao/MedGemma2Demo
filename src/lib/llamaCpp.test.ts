@@ -67,11 +67,14 @@ test('buildLlamaAgentTools exposes all 4 clinical tool declarations', () => {
 
 test('buildLlamaServerCommand includes mmproj and --jinja flags for both variants', () => {
   const cmd4b = buildLlamaServerCommand({ variant: '4B-E4B', port: 8080 });
-  assert.match(cmd4b, /medgemma-2-4b-e4b/);
+  assert.match(cmd4b, /medgemma-2-E4B-it-Q4_K_M\.gguf/);
+  assert.match(cmd4b, /mmproj-medgemma-2-E4B-it-Q8_0\.gguf/);
   assert.match(cmd4b, /--mmproj/);
   assert.match(cmd4b, /--jinja/);
 
   const cmd26b = buildLlamaServerCommand({ variant: '26B-MoE', port: 8081 });
-  assert.match(cmd26b, /medgemma-2-26b-moe/);
+  // Official ggml-org release names.
+  assert.match(cmd26b, /medgemma-2-26B-A4B-it-Q4_K_M\.gguf/);
+  assert.match(cmd26b, /mmproj-medgemma-2-26B-A4B-it-Q8_0\.gguf/);
   assert.match(cmd26b, /--port 8081/);
 });

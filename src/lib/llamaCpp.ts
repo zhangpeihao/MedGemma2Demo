@@ -88,14 +88,17 @@ export function buildLlamaServerCommand(options: {
   const port = options.port ?? 8080;
   const host = options.host ?? '127.0.0.1';
   const ctxSize = options.ctxSize ?? (options.variant === '26B-MoE' ? 32768 : 16384);
+  // File names follow the official ggml-org GGUF releases:
+  //   ggml-org/medgemma-2-26B-A4B-it-GGUF
+  //   ggml-org/medgemma-2-E4B-it-GGUF
   const modelFile =
     options.variant === '26B-MoE'
-      ? './models/medgemma-2-26b-moe-Q4_K_M.gguf'
-      : './models/medgemma-2-4b-e4b-Q4_K_M.gguf';
+      ? './models/medgemma-2-26B-A4B-it-Q4_K_M.gguf'
+      : './models/medgemma-2-E4B-it-Q4_K_M.gguf';
   const mmprojFile =
     options.variant === '26B-MoE'
-      ? './models/mmproj-medgemma-2-26b-f16.gguf'
-      : './models/mmproj-medgemma-2-4b-f16.gguf';
+      ? './models/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf'
+      : './models/mmproj-medgemma-2-E4B-it-Q8_0.gguf';
 
   return [
     'llama-server \\',

@@ -1,0 +1,6 @@
+{
+  "name": "MedGemma 2 临床智能工作台",
+  "description": "基于 MedGemma 2 多模态与智能体医疗工作流理念构建的医学影像分析、FHIR 工具调用、Med-Calc 临床公式计算与循证指南推理演示平台。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

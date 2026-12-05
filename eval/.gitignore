@@ -1,0 +1,7 @@
+# Local eval venv (recreate with: python3 -m venv eval/.venv)
+.venv/
+# Downloaded datasets (see eval/README.md for the download commands)
+data/
+# Eval run artefacts. The committed summary lives in eval/RESULTS.md.
+results/
+__pycache__/

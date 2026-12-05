@@ -6,3 +6,23 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local model weights and checkpoints (never commit multi-GB binaries)
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.ckpt
+
+# Local secrets / credentials
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.*
+credentials.*
+
+# Local scratch
+tmp/
+.DS_Store

@@ -49,29 +49,46 @@
 
 ### 本机启动 `llama-server` 示例
 
-加载 MedGemma 2 GGUF 权重时，请确保开启 `--mmproj`（多模态影像编码）与 `--jinja`（原生智能体工具调用）：
+加载 MedGemma 2 GGUF 权重时，请确保开启 `--mmproj`（多模态影像编码）与 `--jinja`（原生智能体工具调用）。
+
+推荐使用仓库内置脚本 `scripts/start-medgemma-server.sh`，它会从权重文件名自动识别变体
+（26B-A4B MoE / E4B），并推导出模型、mmproj 与别名：
 
 ```bash
-# MedGemma 2 26B MoE 示例
+export MEDGEMMA_MODEL_DIR=/path/to/models/MedGemma2-26B-A4B   # 权重所在目录
+export LLAMA_SERVER_BIN=/path/to/llama.cpp/build/bin/llama-server
+scripts/start-medgemma-server.sh                              # 默认 127.0.0.1:8081
+```
+
+直接调用 `llama-server` 的等价写法（文件名对应官方 `ggml-org` GGUF 发布）：
+
+```bash
+# MedGemma 2 26B-A4B MoE（Q4_K_M 约 17.5 GB）
 llama-server \
-  -m ./models/medgemma-2-26b-moe-Q4_K_M.gguf \
-  --mmproj ./models/mmproj-medgemma-2-26b-f16.gguf \
-  --host 127.0.0.1 --port 8080 \
+  -m ./models/medgemma-2-26B-A4B-it-Q4_K_M.gguf \
+  --mmproj ./models/mmproj-medgemma-2-26B-A4B-it-Q8_0.gguf \
+  --host 127.0.0.1 --port 8081 \
   --ctx-size 32768 \
   --jinja -ngl 99
 ```
 
 ```bash
-# MedGemma 2 4B (E4B) 端侧轻量示例
+# MedGemma 2 E4B 端侧轻量（Q4_K_M 约 5.3 GB）
 llama-server \
-  -m ./models/medgemma-2-4b-e4b-Q4_K_M.gguf \
-  --mmproj ./models/mmproj-medgemma-2-4b-f16.gguf \
-  --host 127.0.0.1 --port 8080 \
+  -m ./models/medgemma-2-E4B-it-Q4_K_M.gguf \
+  --mmproj ./models/mmproj-medgemma-2-E4B-it-Q8_0.gguf \
+  --host 127.0.0.1 --port 8081 \
   --ctx-size 16384 \
   --jinja -ngl 99
 ```
 
 启动后在应用「模型规格」页点击 **检测 llama-server 连接** 即可启用本地推理。
+
+> **硬件约束**：26B-A4B 常驻约 18.6 GB，E4B 约 7.6 GB。64 GB 统一内存机器上**两者不能同时常驻**，
+> 否则 llama.cpp 报 `Compute error. (Insufficient Memory)`。同一时刻只启动一个变体。
+>
+> **上下文约束**：`n_ctx_slot = ctx-size / np`。agent 端点的多轮工具调用历史远超 4096 token，
+> 若 `ctx-size 16384` 配 `np 4`，每槽仅 4096 token 会被截断。推荐 `ctx-size 32768` 配 `np 2`。
 
 ---
 
@@ -103,8 +120,9 @@ GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
 APP_URL="http://localhost:3000"
 
 # 可选：服务端自托管 llama.cpp 模式地址与模型别名
-LLAMA_CPP_BASE_URL=""
-LLAMA_CPP_MODEL="medgemma-2"
+# 别名需与 llama-server 启动时 --alias 一致（脚本默认 medgemma-2-26b-a4b 或 medgemma-2-e4b）
+LLAMA_CPP_BASE_URL="http://127.0.0.1:8081"
+LLAMA_CPP_MODEL="medgemma-2-26b-a4b"
 ```
 
 ### 3. 本地开发运行
